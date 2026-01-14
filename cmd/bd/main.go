@@ -232,16 +232,60 @@ var rootCmd = &cobra.Command{
 		// Set up signal-aware context for graceful cancellation
 		rootCtx, rootCancel = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
-		// Signal orchestrator daemon about bd activity (best-effort, for exponential backoff)
-		defer signalOrchestratorActivity()
-
 		// Apply verbosity flags early (before any output)
 		debug.SetVerbose(verboseFlag)
 		debug.SetQuiet(quietFlag)
 
+		// Early return for commands that don't need expensive initialization.
+		// This check MUST happen before ensureForkProtection() and signalOrchestratorActivity()
+		// to avoid spawning 5-7 git subprocesses for simple commands like "bd version".
+		// See: https://github.com/steveyegge/beads/issues/1093
+		noDbCommands := []string{
+			cmdDaemon,
+			"bash",
+			"completion",
+			"doctor",
+			"fish",
+			"help",
+			"hooks",
+			"human",
+			"init",
+			"merge",
+			"onboard",
+			"powershell",
+			"prime",
+			"quickstart",
+			"repair",
+			"resolve-conflicts",
+			"setup",
+			"version",
+			"zsh",
+		}
+		cmdName := cmd.Name()
+		if cmd.Parent() != nil {
+			if slices.Contains(noDbCommands, cmd.Parent().Name()) {
+				return
+			}
+		}
+		if slices.Contains(noDbCommands, cmdName) {
+			return
+		}
+		// Skip for root command with no subcommand (just shows help)
+		if cmd.Parent() == nil && cmdName == "bd" {
+			return
+		}
+		// Also skip for --version flag on root command
+		if v, _ := cmd.Flags().GetBool("version"); v {
+			return
+		}
+
+		// === Commands requiring full initialization reach here ===
+
+		// Signal orchestrator daemon about bd activity (best-effort, for exponential backoff)
+		defer signalOrchestratorActivity()
+
 		// Apply viper configuration if flags weren't explicitly set
 		// Priority: flags > viper (config file + env vars) > defaults
-		// Do this BEFORE early-return so init/version/help respect config
 
 		// Track flag overrides for notification (only in verbose mode)
 		flagOverrides := make(map[string]struct {
@@ -349,50 +393,6 @@ var rootCmd = &cobra.Command{
 				traceFile = f
 				_ = trace.Start(f)
 			}
-		}
-
-		// Skip database initialization for commands that don't need a database
-		noDbCommands := []string{
-			cmdDaemon,
-			"bash",
-			"completion",
-			"doctor",
-			"fish",
-			"help",
-			"hooks",
-			"human",
-			"init",
-			"merge",
-			"onboard",
-			"powershell",
-			"prime",
-			"quickstart",
-			"repair",
-			"resolve-conflicts",
-			"setup",
-			"version",
-			"zsh",
-		}
-		// Check both the command name and parent command name for subcommands
-		cmdName := cmd.Name()
-		if cmd.Parent() != nil {
-			parentName := cmd.Parent().Name()
-			if slices.Contains(noDbCommands, parentName) {
-				return
-			}
-		}
-		if slices.Contains(noDbCommands, cmdName) {
-			return
-		}
-
-		// Skip for root command with no subcommand (just shows help)
-		if cmd.Parent() == nil && cmdName == "bd" {
-			return
-		}
-
-		// Also skip for --version flag on root command (cmdName would be "bd")
-		if v, _ := cmd.Flags().GetBool("version"); v {
-			return
 		}
 
 		// Auto-detect sandboxed environment (Phase 2 for GH #353)
